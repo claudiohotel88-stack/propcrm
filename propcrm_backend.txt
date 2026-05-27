@@ -1,0 +1,223 @@
+﻿// ============================================================
+//  PropCRM — Google Apps Script Backend
+//  Cole este código em: script.google.com → Novo projeto
+//  Depois: Implantar → Nova implantação → App da Web
+// ============================================================
+
+const SHEET_ID = 'const SHEET_ID = '1Lt1-M30YJ9Np4xe3370DgjnaA0yYvDqp9hoxLkfivHM';'; // ← Cole aqui o ID da sua planilha (veja instruções)
+
+const ABAS = {
+  proprietarios: 'Proprietarios',
+  unidades:      'Unidades',
+  contratos:     'Contratos',
+  interacoes:    'Interacoes',
+  demandas:      'Demandas',
+  usuarios:      'Usuarios',
+};
+
+// Cabeçalhos de cada aba
+const HEADERS = {
+  proprietarios: ['id','nome','email','tel','bairro','unidades','origem','etapa','prioridade','ultimoContato','obs'],
+  unidades:      ['id','prop','nome','end','tipo','quartos','status'],
+  contratos:     ['id','prop','tipo','inicio','vigencia','taxa','status'],
+  interacoes:    ['id','propId','tipo','titulo','desc','autor','data','dot'],
+  demandas:      ['id','propId','propNome','titulo','categoria','desc','responsavel','prazo','prioridade','status','criado','concluido'],
+  usuarios:      ['id','nome','sobrenome','usuario','senha','perfil','email','ativo'],
+};
+
+// ─── ENTRY POINT ───────────────────────────────────────────
+function doGet(e) {
+  return handleRequest(e);
+}
+function doPost(e) {
+  return handleRequest(e);
+}
+
+function handleRequest(e) {
+  try {
+    const params = e.parameter || {};
+    const body   = e.postData ? JSON.parse(e.postData.contents || '{}') : {};
+    const action = params.action || body.action;
+    const entity = params.entity || body.entity;
+
+    let result;
+
+    if (action === 'ping') {
+      result = { ok: true, msg: 'PropCRM backend online' };
+
+    } else if (action === 'setup') {
+      setupSheets();
+      result = { ok: true, msg: 'Planilha configurada com sucesso' };
+
+    } else if (action === 'load') {
+      result = loadAll();
+
+    } else if (action === 'save') {
+      const data = body.data;
+      saveAll(data);
+      result = { ok: true };
+
+    } else if (action === 'upsert') {
+      upsertRow(entity, body.row);
+      result = { ok: true };
+
+    } else if (action === 'delete') {
+      deleteRow(entity, body.id);
+      result = { ok: true };
+
+    } else {
+      result = { ok: false, error: 'Ação desconhecida: ' + action };
+    }
+
+    return output(result);
+  } catch (err) {
+    return output({ ok: false, error: err.message });
+  }
+}
+
+// ─── SETUP ─────────────────────────────────────────────────
+function setupSheets() {
+  const ss = getSheet();
+  Object.entries(ABAS).forEach(([key, name]) => {
+    let sheet = ss.getSheetByName(name);
+    if (!sheet) {
+      sheet = ss.insertSheet(name);
+    }
+    const headers = HEADERS[key];
+    const firstRow = sheet.getRange(1, 1, 1, headers.length);
+    firstRow.setValues([headers]);
+    firstRow.setFontWeight('bold');
+    firstRow.setBackground('#E6F1FB');
+  });
+  // Remove aba padrão "Página1" se existir
+  const def = ss.getSheetByName('Página1') || ss.getSheetByName('Sheet1');
+  if (def && ss.getSheets().length > 1) ss.deleteSheet(def);
+}
+
+// ─── LOAD ALL ──────────────────────────────────────────────
+function loadAll() {
+  const result = {};
+  Object.entries(ABAS).forEach(([key, name]) => {
+    result[key] = readSheet(name, HEADERS[key]);
+  });
+  return result;
+}
+
+function readSheet(sheetName, headers) {
+  const ss    = getSheet();
+  const sheet = ss.getSheetByName(sheetName);
+  if (!sheet) return [];
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return [];
+  const data = sheet.getRange(2, 1, lastRow - 1, headers.length).getValues();
+  return data
+    .filter(row => row[0] !== '' && row[0] !== null)
+    .map(row => {
+      const obj = {};
+      headers.forEach((h, i) => {
+        let v = row[i];
+        // Normaliza booleanos
+        if (v === 'TRUE' || v === true)  v = true;
+        if (v === 'FALSE' || v === false) v = false;
+        // Normaliza nulos
+        if (v === '' || v === null) v = null;
+        // Normaliza números
+        if (typeof v === 'number' && h !== 'id') v = v;
+        obj[h] = v;
+      });
+      return obj;
+    });
+}
+
+// ─── SAVE ALL ──────────────────────────────────────────────
+function saveAll(data) {
+  Object.entries(ABAS).forEach(([key, name]) => {
+    if (data[key]) {
+      writeSheet(name, HEADERS[key], data[key]);
+    }
+  });
+}
+
+function writeSheet(sheetName, headers, rows) {
+  const ss    = getSheet();
+  const sheet = ss.getSheetByName(sheetName);
+  if (!sheet) return;
+
+  // Limpa dados existentes (mantém cabeçalho)
+  const lastRow = sheet.getLastRow();
+  if (lastRow > 1) {
+    sheet.getRange(2, 1, lastRow - 1, headers.length).clearContent();
+  }
+
+  if (!rows || rows.length === 0) return;
+
+  const values = rows.map(obj =>
+    headers.map(h => {
+      const v = obj[h];
+      if (v === null || v === undefined) return '';
+      return v;
+    })
+  );
+
+  sheet.getRange(2, 1, values.length, headers.length).setValues(values);
+}
+
+// ─── UPSERT (insert or update single row) ──────────────────
+function upsertRow(entity, row) {
+  const sheetName = ABAS[entity];
+  const headers   = HEADERS[entity];
+  if (!sheetName || !headers) throw new Error('Entidade desconhecida: ' + entity);
+
+  const ss    = getSheet();
+  const sheet = ss.getSheetByName(sheetName);
+  if (!sheet) throw new Error('Aba não encontrada: ' + sheetName);
+
+  const id = String(row.id);
+  const lastRow = sheet.getLastRow();
+
+  // Procura linha existente com mesmo id
+  if (lastRow >= 2) {
+    const ids = sheet.getRange(2, 1, lastRow - 1, 1).getValues().flat().map(String);
+    const idx = ids.indexOf(id);
+    if (idx !== -1) {
+      // Atualiza linha existente
+      const values = headers.map(h => row[h] !== undefined && row[h] !== null ? row[h] : '');
+      sheet.getRange(idx + 2, 1, 1, headers.length).setValues([values]);
+      return;
+    }
+  }
+
+  // Insere nova linha
+  const values = headers.map(h => row[h] !== undefined && row[h] !== null ? row[h] : '');
+  sheet.appendRow(values);
+}
+
+// ─── DELETE ────────────────────────────────────────────────
+function deleteRow(entity, id) {
+  const sheetName = ABAS[entity];
+  const ss    = getSheet();
+  const sheet = ss.getSheetByName(sheetName);
+  if (!sheet) return;
+
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return;
+
+  const ids = sheet.getRange(2, 1, lastRow - 1, 1).getValues().flat().map(String);
+  const idx = ids.indexOf(String(id));
+  if (idx !== -1) {
+    sheet.deleteRow(idx + 2);
+  }
+}
+
+// ─── HELPER ────────────────────────────────────────────────
+function getSheet() {
+  if (SHEET_ID) return SpreadsheetApp.openById(SHEET_ID);
+  return SpreadsheetApp.getActiveSpreadsheet();
+}
+
+function output(data) {
+  return ContentService
+    .createTextOutput(JSON.stringify(data))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
